@@ -21,6 +21,15 @@ cmake_install.cmake
 *.lib
 *.exp
 
+# Local AI/development agent state
+/.codex/
+/.chatgpt/
+
+# Local secrets / environment files
+.env
+.env.*
+!.env.example
+
 # Misc
 .DS_Store
 Thumbs.db

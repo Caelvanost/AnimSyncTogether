@@ -1,53 +1,166 @@
-# AnimSync Together protocol notes
+# Protocole AnimSync Together
 
-## Responsibility boundary
+## Frontière d'identité
 
-AnimSync Together does not discover Skyrim Together Reborn player proxies.
+AnimSync ne découvre pas les proxies STR.
 
-STRPluginMessagingAPI (STRPM) owns STR player identity and resolves each remote `ConnectionID` to the local Skyrim proxy FormID. Proxy FormIDs are client-local and must never be transmitted as global player identifiers.
+STRPluginMessagingAPI fournit :
+- l'identité réseau `ConnectionID` ;
+- `ProxyResolverInterface::resolve(ConnectionID, ProxyFormID*)` ;
+- les événements de cycle de vie des mappings.
 
-## v0.3.0 integration
+Un `ProxyFormID` est local au client. Il ne doit jamais être envoyé comme identifiant global.
 
-AnimSync registers a listener with STRPM ProxyResolver API v1.
+## Canal
 
-Mapping callbacks can originate outside the game thread, so AnimSync copies the event and queues all Skyrim object lookup and animation-sink changes through `SKSE::TaskInterface`.
+```text
+caelvanost.animsynctogether.anim.v1
+```
 
-Mapping lifecycle behavior:
+Flags :
+```text
+kMessageReliable | kMessageOrdered
+```
 
-- `kAdded`: store `ConnectionID -> FormID` and attach the animation sink;
-- `kUpdated`: detach the old FormID, replace the mapping, attach the new FormID;
-- `kRemoved`: detach the old proxy and remove the mapping;
-- `kCleared`: detach every known remote proxy and clear local mapping state.
+Target :
+```text
+kAllPlayers
+```
 
-The local player sink remains independent of STRPM.
+Loopback n'est pas demandé.
 
-## Future animation message shape
+## Version de paquet
 
-Captured local-player animation events will later be reduced to a transport message containing:
+Version actuelle :
+```text
+3
+```
 
-- protocol version;
-- animation graph tag;
-- optional payload when required;
-- monotonic sequence number / deduplication token.
+Le callback rejette les messages dont :
+- `message->size != sizeof(SyncPacket)` ;
+- `packet->version != 3`.
 
-The sender identity does not need to be embedded in the payload: STRPM already authenticates the sender and supplies `message->sender.connectionID`. The receiver resolves that ConnectionID through ProxyResolver before replay.
+Il n'y a pas actuellement de négociation de protocole.
 
-## Planned progression
+## Types de message
 
-1. **Done:** capture local animation graph events.
-2. **Done:** delegate all proxy identity/discovery to STRPM.
-3. **Done in v0.3.0:** consume STRPM mapping lifecycle and observe remote proxy graphs.
-4. Compare events reproduced natively by STR against local-player events.
-5. Build an allow-list of missing deterministic events.
-6. Add filtering, deduplication and loop prevention.
-7. Send missing animation events over a dedicated STRPM channel.
-8. Replay the allow-list on the FormID resolved from the authenticated sender ConnectionID.
-9. Extend to furniture transitions and higher-level integrations.
+```cpp
+enum class SyncPacketKind : std::uint32_t
+{
+    kAnimationEvent = 1,
+    kGraphVariable = 2
+};
+```
 
-## Explicitly out of scope for AnimSync Together
+Les deux types utilisent le même canal pour préserver l'ordre.
 
-- scanning `RE::ProcessLists` to discover STR proxies;
-- identifying proxies from dynamic FormID ranges;
-- matching remote players by actor name;
-- maintaining STR membership or player identity;
-- implementing a separate LAN discovery or transport stack.
+## Structure logique
+
+```text
+version
+kind
+stateFlags
+graphVariableType
+gpmaAnimationType
+gpmaOffsetType
+graphVariableInt
+graphVariableFloat
+graphVariableBool
+tag[64]
+payload[128]
+```
+
+`tag` transporte :
+- le nom de l'événement ;
+- ou le nom de la variable.
+
+`payload` existe pour les événements mais n'est pas appliqué actuellement à la réception.
+
+## GraphVariable
+
+Types :
+- 1 = bool ;
+- 2 = int ;
+- 3 = float.
+
+Émission :
+1. lire les variables explicitement profilées avant un input PlayerCharacter ;
+2. comparer à la dernière valeur envoyée ;
+3. envoyer uniquement les changements.
+
+Réception :
+1. vérifier nom+type contre les règles locales ;
+2. résoudre sender -> proxy ;
+3. appliquer via `SetGraphVariable*` ;
+4. clear du cache OAR si succès.
+
+## AnimationEvent
+
+Émission :
+- uniquement si l'événement est profilé ;
+- uniquement si l'original `NotifyAnimationGraph` retourne `true`.
+
+Réception :
+- vérifier que l'événement existe dans les règles locales ;
+- résoudre le proxy ;
+- appliquer l'état GPMA embarqué si nécessaire ;
+- clear cache OAR ;
+- `NotifyAnimationGraph(tag)`.
+
+## Compatibilité GPMA historique
+
+Les bits :
+- bit 0 : `iGPMAAnimationType` présent ;
+- bit 1 : `iGPMAOffsetType` présent.
+
+Cette redondance est conservée pendant la transition du chemin Helmet Toggle vers le transport générique.
+
+## Threading
+
+Callbacks :
+- `OnSyncMessage` ;
+- `OnProxyMappingChanged`.
+
+Ils copient uniquement les données puis planifient :
+- `QueueAnimationMessage` ;
+- `QueueGraphVariableMessage` ;
+- `QueueMappingEvent`.
+
+Les lookup/mutations RE sont effectués dans la tâche SKSE.
+
+## Cycle des mappings
+
+- `kAdded` : enregistrer les deux maps et attacher le sink au proxy.
+- `kUpdated` : détacher ancien FormID si changé, remplacer, attacher nouveau.
+- `kRemoved` : détacher et effacer.
+- `kCleared` : détacher tous les proxies et vider les caches.
+
+## Limitations actuelles
+
+- pas de négociation de version ;
+- taille fixe et troncature possible des strings ;
+- payload ignoré ;
+- pas de token de déduplication applicatif explicite ; l'ordre/fiabilité est délégué à STRPM ;
+- règles doivent être compatibles sur les clients.
+
+## Évolution historique
+
+### v0.1–0.2
+Diagnostics locaux puis expérimentation de découverte heuristique. Abandonnée.
+
+### v0.3
+ProxyResolver STRPM devient la source de vérité pour les proxies.
+
+### v0.4–0.7
+Transport des événements, découverte du fait que les outputs ne sont pas rejouables, hook des vrais inputs.
+
+### v0.8–0.10
+Diagnostic Helmet Toggle/OAR, spell NPC expérimental puis API OAR.
+
+### v0.11
+Synchronisation de l'état GPMA et correctifs de cleanup.
+
+### v0.12
+Protocole paquet v3 et généralisation `GraphVariable` + `AnimationEvent`.
+
+Voir [DECISIONS.md](DECISIONS.md) pour les choix associés.

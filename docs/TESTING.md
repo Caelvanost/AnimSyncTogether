@@ -1,56 +1,174 @@
-# v0.9.0 test procedure
+# Stratégie de test
 
-This milestone diagnoses why Helmet Toggle 2 remains visually absent on the remote STR proxy even though `OffsetGPMA` is successfully replayed and the proxy emits the expected GPMA graph outputs.
+## État de l'automatisation
 
-## Setup
+À la date de mise à jour :
+- aucune suite de tests unitaires n'est présente dans CMake ;
+- aucun workflow CI n'est visible dans le dépôt ;
+- la validation repose sur compilation Release et tests manuels à deux clients.
 
-1. Install STRPluginMessagingAPI v0.8.2 or newer on both clients.
-2. Build with `build_release.bat`.
-3. Install `dist/AnimSyncTogether-v0.9.0.zip` with Vortex on both clients.
-4. Connect both players to the same STR server and place them in the same cell.
+Ne jamais présenter un scénario ci-dessous comme réussi sans preuve d'exécution.
 
-## Controlled test
+## Matrice de référence
 
-Keep Player2 idle. On Player1 / Kahel:
+Environnement historique principal :
+- Skyrim 1.6.1170 ;
+- STR ;
+- SKSE ;
+- STRPM 0.8.2+ ;
+- OAR ;
+- deux clients dans la même cellule.
 
-1. wait a few seconds after the STR proxy appears;
-2. trigger the helmet-removal animation once;
-3. wait five seconds;
-4. stop testing and collect both logs.
+## T-001 — Build Release
 
-Do not repeat other animations during the 1.5 second clip-capture window.
-
-## Expected Player1 log
-
-The local player should arm clip capture before the input reaches OAR:
-
-```text
-ClipProbeArm actor=00000014 reason='local OffsetGPMA' windowMs=1500
-GPMAState actor=00000014 localPlayer=true variable='iGPMAOffsetType' present=true value=<n>
+```powershell
+.\build_release.bat
 ```
 
-One or more clip activations should then be logged:
+Attendu :
+- configuration CMake sans erreur ;
+- compilation sans erreur ;
+- DLL sous `build/package/SKSE/Plugins` ;
+- archive `dist/AnimSyncTogether-vX.Y.Z.zip`.
 
+Résultat connu :
+- v0.12.1 : **réussi**, confirmé par l'utilisateur après correction du most vexing parse.
+- v0.13.0 : **non exécuté au moment de la restructuration**.
+
+## T-002 — Initialisation des règles
+
+Au démarrage, vérifier :
 ```text
-ClipSelection actor=00000014 ... beforeIndex=<n> selectedIndex=<n> replaced=<true|false> file='<HKX path>' duration=<seconds> reason='local OffsetGPMA'
+SyncRules: loading profile='HelmetToggle2' ...
+SyncRules: initialized profiles=... events=... graphVariables=...
 ```
 
-## Expected Player2 log
+Le profil packagé doit au minimum fournir deux events et deux variables GPMA si présent.
 
-Before remote replay:
+## T-003 — Transport générique d'une variable
 
+Déclencher une animation qui provoque un changement d'une variable profilée.
+
+Émetteur :
 ```text
-ClipProbeArm actor=FF...... reason='remote OffsetGPMA' windowMs=1500
-GPMAState actor=FF...... localPlayer=false variable='iGPMAOffsetType' present=true value=<n>
-AnimRxInput ... event='OffsetGPMA' replay=true result=true
+GraphVarTx name='...' type=... value=...
 ```
 
-The remote proxy should also emit `ClipSelection` lines. Compare the final `selectedIndex`, `file` and `duration` against Player1.
+Récepteur :
+```text
+GraphVarRx ... name='...' type=... value=... applied=true
+```
 
-The diagnostic question is simple:
+Vérifier que la variable n'est pas renvoyée en boucle si elle reste inchangée.
 
-- if Player1 selects a Helmet Toggle replacement HKX but Player2 remains on `GPMAOffsetAnimation.hkx`, OAR conditions differ between local player and STR proxy;
-- if both select the same HKX, the remaining problem is later in animation playback/pose application rather than replacement selection;
-- if `iGPMAOffsetType` differs, that graph-variable state may also need synchronization.
+État : **à valider sur v0.12+/0.13**.
 
-Collect `AnimSyncTogether.log` from both machines after one controlled helmet-removal test.
+## T-004 — Event custom profilé
+
+Émetteur :
+```text
+AnimInput ... event='X' result=true tracked=true
+AnimTxInput event='X'
+```
+
+Récepteur :
+```text
+AnimRxInput ... event='X' replay=true result=true
+```
+
+L'événement doit arriver après les variables envoyées juste avant lui.
+
+État : Helmet Toggle historique validé ; moteur générique à revalider.
+
+## T-005 — Non-régression Helmet Toggle
+
+Sur Player1 puis Player2 :
+1. enlever casque ;
+2. remettre casque ;
+3. enlever/remettre capuche si disponible ;
+4. observer l'autre client.
+
+Attendu :
+- animation visible des deux côtés ;
+- bonnes durées/replacements ;
+- pas de casque résiduel en main ;
+- pas de double animation.
+
+Logs utiles :
+```text
+GPMAStateTx
+GraphVarTx
+GPMAStateApply
+GraphVarRx
+AnimRxInput
+ClipSelection
+GPMAStateAutoReset
+GPMAHelmetMarkerCleanup
+```
+
+Résultat historique :
+- v0.11.4 : **réussi** ; utilisateur confirme que le reliquat de casque a disparu.
+
+## T-006 — Cleanup tardif Helmet Toggle
+
+Cas où le marker est recréé après le stop.
+
+Attendu possible :
+```text
+GPMAHelmetMarkerCleanup ... removed=1 remaining=false reason='late AnimObjectHelmetInvisible after GPMA stop'
+```
+
+Validé historiquement en v0.11.4.
+
+## T-007 — Discovery OAR
+
+Au démarrage :
+```text
+OARVarDiscovery: configs=<n> uniqueGraphVariables=<n>
+OARVarCandidate name='...' profiled=<true|false> source='...'
+```
+
+Vérifier qu'aucune variable candidate n'est automatiquement ajoutée aux règles.
+
+## T-008 — Smooth Moveset discovery
+
+Avec Smooth Moveset installé :
+1. lancer les deux clients ;
+2. collecter les lignes `OARVarCandidate` dont le chemin source appartient au mod ;
+3. effectuer les transitions/mouvements pertinents ;
+4. ne pas conclure à un support tant qu'un profil n'est pas créé/testé.
+
+État : à faire.
+
+## T-009 — Version mismatched
+
+Test négatif optionnel :
+- clients sur deux versions de protocole différentes.
+
+Attendu actuel : paquets incompatibles ignorés ; aucune garantie de diagnostic clair.
+
+Ce scénario documente une limitation et ne doit pas être utilisé en production.
+
+## Ancien test v0.9 conservé
+
+Le test v0.9 comparait `ClipSelection` local/proxy pour déterminer si le proxy restait sur `GPMAOffsetAnimation` ou sélectionnait le replacement Helmet Toggle. Ce diagnostic a conduit à la découverte du manque de `iGPMAAnimationType`.
+
+La logique de comparaison reste pertinente :
+- même replacement + même durée : sélection OAR probablement correcte ;
+- replacement différent : état/conditions divergent ;
+- même replacement mais rendu différent : chercher plus tard dans la playback/pose/scene graph.
+
+## Critères avant publication
+
+Minimum :
+- build Release ;
+- test deux clients ;
+- non-régression des compatibilités annoncées ;
+- même version sur les clients ;
+- logs exempts d'erreur répétée liée au changement ;
+- documentation/changelog/version cohérents.
+
+Pour une compatibilité nouvellement annoncée :
+- test dans les deux directions ;
+- cas d'activation et de retour à l'état normal ;
+- absence de double pilotage visible.
